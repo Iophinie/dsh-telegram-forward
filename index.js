@@ -21,6 +21,7 @@ export const inject = ['sessionPersistence', 'sessions', 'workspaceRegistry']
 const TURNS_PATH = '/api/telegram-forward/turns'
 const EXTRACT_PATH = '/api/telegram-forward/extract'
 const MESSAGES_PATH = '/api/telegram-forward/extract-messages'
+const DELETE_PATH = '/api/telegram-forward/delete'
 
 /**
  * Install the routes and the tool.
@@ -31,6 +32,7 @@ export function apply(ctx) {
     mountRoute(ctx, connectionCtx, TURNS_PATH, ['GET'], request => handleTurns(ctx, request))
     mountRoute(ctx, connectionCtx, EXTRACT_PATH, ['POST'], request => handleExtract(ctx, request))
     mountRoute(ctx, connectionCtx, MESSAGES_PATH, ['POST'], request => handleExtractMessages(ctx, request))
+    mountRoute(ctx, connectionCtx, DELETE_PATH, ['POST'], request => handleDelete(ctx, request))
   })
   ctx.inject(['tools'], toolsCtx => {
     toolsCtx.effect(() => toolsCtx.tools.register(createTool(ctx)), 'telegram-forward: forward_messages tool')
@@ -190,6 +192,32 @@ export async function createSlice(ctx, request) {
     createId: () => randomUUID(),
   })
 
+  const written = await writeSliceSession(ctx, sessionId, header, built)
+  return {
+    ok: true,
+    sessionId: written.sessionId,
+    sourceSessionId: header.id,
+    title,
+    turns: built.turns,
+    messages: built.messages,
+    events: built.events.length,
+    chars: built.chars,
+    includeTools,
+    workspaceId: written.workspaceId,
+    attached: written.attached,
+  }
+}
+
+/**
+ * Validate and store one built seed as a new session, then attach it to the
+ * source chat's workspace.
+ * @param {object} ctx - plugin context.
+ * @param {string} sourceSessionId - chat the seed was read from.
+ * @param {object} header - source session header.
+ * @param {{events: object[]}} built - seed log.
+ * @returns {Promise<{sessionId: string, header: object, workspaceId?: string, attached: boolean}>} stored identity.
+ */
+async function writeSliceSession(ctx, sourceSessionId, header, built) {
   const newId = `session-${randomUUID()}`
   const createdAt = Date.now()
 
@@ -215,7 +243,7 @@ export async function createSlice(ctx, request) {
     await handle.close()
   }
 
-  const workspace = findWorkspace(ctx, sessionId, header)
+  const workspace = findWorkspace(ctx, sourceSessionId, header)
   let attached = false
   if (workspace !== undefined) {
     try {
@@ -232,18 +260,93 @@ export async function createSlice(ctx, request) {
     ctx.logger?.warn?.('telegram-forward: warming session projections failed', error)
   }
 
+  return { sessionId: newId, header: nextHeader, workspaceId: workspace?.id, attached }
+}
+
+/**
+ * Delete selected messages by rebuilding the chat without them.
+ *
+ * A DSH session log is append-only, so a message cannot be erased in place.
+ * The plugin writes a new session holding every *other* message of the chat,
+ * opens it, and archives the source chat (restorable from the archive).
+ *
+ * @param {object} ctx - plugin context.
+ * @param {object} request - deletion.
+ * @param {string} request.sessionId - source chat.
+ * @param {string[]} request.keys - message identities to delete.
+ * @param {string} [request.title] - title for the rebuilt chat.
+ * @returns {Promise<object>} the rebuilt chat and what it removed.
+ */
+export async function deleteMessages(ctx, request) {
+  const sessionId = typeof request?.sessionId === 'string' ? request.sessionId : ''
+  const keys = Array.isArray(request?.keys) ? request.keys.map(String).filter(key => key !== '') : []
+  if (sessionId === '') throw new Error('telegram-forward: a source chat is required')
+  if (keys.length === 0) throw new Error('telegram-forward: select at least one message to delete')
+
+  await assertIdle(ctx, sessionId)
+  const { header, events } = await readSession(ctx, sessionId)
+  const turns = collectTurns(events)
+  const allKeys = turns
+    .flatMap(turn => turn.entries.map(entry => entry.key))
+    .filter(key => typeof key === 'string')
+  const known = new Set(allKeys)
+  const removed = new Set(keys.filter(key => known.has(key)))
+  if (removed.size === 0) throw new Error('telegram-forward: none of the selected messages exist in this chat')
+  const remaining = allKeys.filter(key => !removed.has(key))
+  if (remaining.length === 0) throw new Error('telegram-forward: deleting every message would leave an empty chat')
+
+  const requestedTitle = typeof request?.title === 'string' ? request.title.trim() : ''
+  const title = requestedTitle !== '' ? requestedTitle : (titleOf(events).trim() === '' ? 'Chat' : titleOf(events).trim())
+  const built = buildSeed({
+    events,
+    keys: remaining,
+    title,
+    includeTools: true,
+    intro: 'Continuing this chat without the deleted messages.',
+    createId: () => randomUUID(),
+  })
+  const written = await writeSliceSession(ctx, sessionId, header, built)
+
+  let archived = false
+  try {
+    await ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true })
+    archived = true
+  } catch (error) {
+    ctx.logger?.error?.(`telegram-forward: rebuilt ${written.sessionId} but archiving ${sessionId} failed`, error)
+  }
+
   return {
     ok: true,
-    sessionId: newId,
-    sourceSessionId: header.id,
+    sessionId: written.sessionId,
+    sourceSessionId: sessionId,
     title,
-    turns: built.turns,
-    messages: built.messages,
+    removed: removed.size,
+    kept: remaining.length,
     events: built.events.length,
-    chars: built.chars,
-    includeTools,
-    workspaceId: workspace?.id,
-    attached,
+    messages: built.messages,
+    archived,
+    workspaceId: written.workspaceId,
+    attached: written.attached,
+  }
+}
+
+/**
+ * Refuse to delete messages while a turn is running: the read copy would be a
+ * partial turn, and archiving would kill the work in progress.
+ * @param {object} ctx - plugin context.
+ * @param {string} sessionId - chat to check.
+ */
+async function assertIdle(ctx, sessionId) {
+  const controller = ctx.get('sessionController')
+  if (controller === null || controller === undefined || typeof controller.state !== 'function') return
+  let state
+  try {
+    state = await controller.state({ sessionId })
+  } catch {
+    return
+  }
+  if (state !== null && typeof state === 'object' && state.running === true) {
+    throw new Error('telegram-forward: stop the running turn in this chat before deleting messages')
   }
 }
 
@@ -397,6 +500,27 @@ export async function handleExtractMessages(ctx, request) {
 }
 
 /**
+ * Serve `POST /api/telegram-forward/delete`.
+ * @param {object} ctx - plugin context.
+ * @param {Request} request - incoming request.
+ * @returns {Promise<Response>} the rebuilt chat identity.
+ */
+export async function handleDelete(ctx, request) {
+  let body
+  try {
+    body = await request.json()
+  } catch {
+    return json({ ok: false, error: 'the request body must be JSON' }, 400)
+  }
+  try {
+    const result = await deleteMessages(ctx, body ?? {})
+    return json(result)
+  } catch (error) {
+    return json({ ok: false, error: messageOf(error) }, 400)
+  }
+}
+
+/**
  * The agent-facing tool: same operations as the Client routes.
  * @param {object} ctx - plugin context.
  * @returns {object} the tool definition.
@@ -404,14 +528,14 @@ export async function handleExtractMessages(ctx, request) {
 function createTool(ctx) {
   return {
     name: 'forward_messages',
-    description: 'Move part of a chat into a new chat whose history is a real copy of it. `action: "list"` returns the turns of a chat with short previews; `action: "messages"` returns the individually selectable messages; `action: "extract"` copies the chosen turns or messages into a new chat and returns its id.',
+    description: 'Move part of a chat into a new chat whose history is a real copy of it, or delete messages from a chat by rebuilding it without them. `action: "list"` returns the turns of a chat with short previews; `action: "messages"` returns the individually selectable messages; `action: "extract"` copies the chosen turns or messages into a new chat; `action: "delete"` rebuilds the chat without the chosen messages and archives the old one.',
     parameters: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['list', 'messages', 'extract'],
-          description: 'list = read the turn list; messages = read the selectable messages; extract = create the new chat.',
+          enum: ['list', 'messages', 'extract', 'delete'],
+          description: 'list = read the turn list; messages = read the selectable messages; extract = create the new chat; delete = rebuild the chat without the chosen messages.',
         },
         sessionId: {
           type: 'string',
@@ -425,7 +549,7 @@ function createTool(ctx) {
         keys: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Message identities to copy, taken from action=messages. Overrides turns.',
+          description: 'Message identities to copy or delete, taken from action=messages. Overrides turns.',
         },
         title: {
           type: 'string',
@@ -478,7 +602,15 @@ function createTool(ctx) {
           includeTools: input.includeTools,
         })
       }
-      throw new Error('telegram-forward: action must be "list", "messages" or "extract"')
+      if (action === 'delete') {
+        if (sessionId === '') throw new Error('telegram-forward: sessionId is required for action=delete')
+        return deleteMessages(ctx, {
+          sessionId,
+          keys: input.keys,
+          title: input.title,
+        })
+      }
+      throw new Error('telegram-forward: action must be "list", "messages", "extract" or "delete"')
     },
   }
 }

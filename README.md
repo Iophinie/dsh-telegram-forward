@@ -1,14 +1,15 @@
 # Telegram-style message forwarding for DeepSeek Harness
 
-A DSH plugin that forwards **individual messages** from one chat into a **new chat**, the way you
-forward messages in Telegram. The new chat gets a real copy of those messages as its history — the
-agent continues from that context immediately — and the source chat is left untouched.
+A DSH plugin that **forwards and deletes individual messages** the way you do it in Telegram.
+Forwarding moves the selected messages into a new chat as its real history (the agent continues from
+that context immediately) and leaves the source chat untouched. Deletion rebuilds the chat without the
+selected messages and archives the current chat, which can be restored later.
 
 - **Package:** `dsh-telegram-forward`
 - **Plugin title:** Telegram-style message forwarding
 - **Agent tool:** `forward_messages`
 - **UI:** a `Select` button in the chat header, right-click on any message, per-message toggles,
-  a bottom bar and a “move to a new chat” window.
+  a bottom bar with **New chat** and **Delete**, and the matching windows.
 
 ## How it works
 
@@ -18,15 +19,35 @@ agent continues from that context immediately — and the source chat is left un
 3. Tick more messages with the per-message pills — they appear above your own messages and in the
    action row under each agent reply (for older replies the row shows on hover, like the other DSH
    actions).
-4. The bottom bar shows `Selected: N`; press **New chat**.
-5. In the window, optionally set the title (empty = generated), keep or drop
-   “Copy tool calls and their output”, then press **Create chat**.
-6. The plugin creates the chat, refreshes the chat list and opens it. `Esc` goes back, then leaves
-   selection mode.
+4. The bottom bar shows `Selected: N` with three actions: **New chat**, **Delete**, **Cancel**
+   (`Esc` leaves the window, then selection mode).
+5. **New chat** → optionally set the title, keep or drop “Copy tool calls and their output”, press
+   **Create chat**. The chat is created, the list refreshes and the chat opens.
+6. **Delete** → a confirmation window shows the count and what happens; press **Delete** to rebuild
+   the chat without those messages. The current chat moves to the archive.
 
 The agent can do the same through the `forward_messages` tool: `action: "list"` (turns),
 `action: "messages"` (individually selectable messages with their keys), `action: "extract"`
-(create the chat from `turns` or `keys`).
+(create the chat from `turns` or `keys`), `action: "delete"` (rebuild the chat without `keys`).
+
+## What deletion means in DSH
+
+DeepSeek Harness keeps an **append-only session log**, so a message cannot be erased in place. The
+plugin therefore implements deletion the closest way the format allows:
+
+1. it writes a **new session** containing every other message of the chat;
+2. it **archives the source chat** (`stopActivity`), so it disappears from the sidebar and can be
+   restored from the archived list;
+3. it opens the rebuilt chat, under the same title, workspace, working directory and agent preset.
+
+Limitations of that approach:
+
+- plan/goal/todo/background-task state does not travel to the rebuilt chat;
+- the rebuilt chat starts with the model selected by the profile default (the source chat's
+  per-session model choice is not an event this plugin copies);
+- deletion is refused while a turn is running in that chat — stop the generation first;
+- restoring the source chat from the archive gives back the original, including the “deleted”
+  messages, so deletion is reversible rather than destructive.
 
 ## What is copied
 
@@ -81,9 +102,10 @@ $env:ELECTRON_RUN_AS_NODE = '1'
 Architecture:
 
 - `index.js` — Host plugin: reads a stored session, builds the new log, validates it, writes it through
-  `sessionPersistence`, attaches it to the workspace; serves
+  `sessionPersistence`, attaches it to the workspace, archives the source chat on deletion; serves
   `GET /api/telegram-forward/turns`, `POST /api/telegram-forward/extract`,
-  `POST /api/telegram-forward/extract-messages`; registers the `forward_messages` tool.
+  `POST /api/telegram-forward/extract-messages`, `POST /api/telegram-forward/delete`; registers the
+  `forward_messages` tool.
 - `slice.js` — pure transform: turns/messages → seed events (turn/step brackets, empty system head,
   tool pairing, framing line).
 - `client.js` — Web UI in the `conversation.session.header.utilities`,
@@ -91,12 +113,14 @@ Architecture:
 
 ## Кратко по-русски
 
-Плагин для DeepSeek Harness: **отметьте сообщения в чате и перенесите их в новый чат**.
+Плагин для DeepSeek Harness: **отметьте сообщения в чате и перенесите их в новый чат** (или удалите).
 Кнопка «Выбрать» в шапке чата или правый клик по сообщению включает режим выделения; отметки
-появляются над вашими сообщениями и в строке действий под ответами. Внизу — «Новый чат»:
-задаёте название, при желании отключаете копирование вызовов инструментов, жмёте «Создать чат» —
-чат создаётся, список обновляется, чат открывается. Исходный чат не меняется, данные не покидают
-машину. Подробности и ограничения — в разделах выше.
+появляются над вашими сообщениями и в строке действий под ответами. Внизу панель с тремя действиями:
+«Новый чат», «Удалить», «Отмена». «Новый чат» — задаёте название, при желании отключаете копирование
+вызовов инструментов, жмёте «Создать чат»: чат создаётся, список обновляется, чат открывается.
+«Удалить» — подтверждаете, и чат пересобирается без выбранных сообщений, а текущий уходит в архив
+(его можно вернуть): журнал DSH append-only, стереть события на месте нельзя. Исходный чат при
+переносе не меняется, данные не покидают машину. Подробности и ограничения — в разделах выше.
 
 ## License
 

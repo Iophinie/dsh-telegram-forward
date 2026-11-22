@@ -4,7 +4,7 @@
  * Usage: node test/route-contract.mjs
  */
 import assert from 'node:assert/strict'
-import { handleExtract, handleExtractMessages, handleTurns } from '../index.js'
+import { handleDelete, handleExtract, handleExtractMessages, handleTurns } from '../index.js'
 
 /** A context stub whose persistence refuses every session. */
 function stubCtx() {
@@ -101,6 +101,32 @@ await check(
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ sessionId: 'session-nope', keys: ['u:rpc-1'], intro: 'intro' }),
+  })),
+  { status: 400, ok: false, errorIncludes: 'does not exist' },
+)
+
+await check(
+  'delete: broken JSON',
+  handleDelete(stubCtx(), new Request('http://local/api/telegram-forward/delete', { method: 'POST', body: 'nope' })),
+  { status: 400, ok: false, errorIncludes: 'JSON' },
+)
+
+await check(
+  'delete: empty selection',
+  handleDelete(stubCtx(), new Request('http://local/api/telegram-forward/delete', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ sessionId: 'session-nope', keys: [] }),
+  })),
+  { status: 400, ok: false, errorIncludes: 'at least one message to delete' },
+)
+
+await check(
+  'delete: unknown session',
+  handleDelete(stubCtx(), new Request('http://local/api/telegram-forward/delete', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ sessionId: 'session-nope', keys: ['u:rpc-1'] }),
   })),
   { status: 400, ok: false, errorIncludes: 'does not exist' },
 )

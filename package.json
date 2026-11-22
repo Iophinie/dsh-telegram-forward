@@ -1,6 +1,6 @@
 {
   "name": "dsh-telegram-forward",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Telegram-style message forwarding for DeepSeek Harness: tick messages in a chat and move them into a new chat whose history is a real copy of them.",
   "type": "module",
   "license": "MIT",

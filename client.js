@@ -7,6 +7,7 @@ window.__ModuleLoader__.load({
 
     const NS = 'dsh-telegram-forward'
     const EXTRACT_MESSAGES_ROUTE = 'api/telegram-forward/extract-messages'
+    const DELETE_ROUTE = 'api/telegram-forward/delete'
 
     /** Copy shown by the selection controls, the bar and the dialog. */
     const DICTS = {
@@ -18,7 +19,13 @@ window.__ModuleLoader__.load({
         'pick.added': 'Selected',
         'bar.hint': 'Tick messages in this chat',
         'bar.create': 'New chat',
+        'bar.delete': 'Delete',
         'bar.cancel': 'Cancel',
+        'delete.title': 'Delete {count} messages?',
+        'delete.body': 'DeepSeek Harness keeps an append-only log, so the chat is rebuilt without the selected messages and the current chat is moved to the archive. You can restore it from the archived list.',
+        'delete.confirm': 'Delete',
+        'delete.working': 'Deleting…',
+        'delete.failed': 'Could not delete: {error}',
         'window.title': 'Move to a new chat',
         'window.subtitle': 'The ticked messages become the real history of the new chat. Every reply keeps its tool calls and their output.',
         'window.none': 'No messages selected',
@@ -41,7 +48,13 @@ window.__ModuleLoader__.load({
         'pick.added': 'Выбрано',
         'bar.hint': 'Отметьте сообщения в чате',
         'bar.create': 'Новый чат',
+        'bar.delete': 'Удалить',
         'bar.cancel': 'Отмена',
+        'delete.title': 'Удалить {count} сообщений?',
+        'delete.body': 'DSH хранит журнал только с добавлением, поэтому чат пересобирается без выбранных сообщений, а текущий уходит в архив. Его можно вернуть из архива.',
+        'delete.confirm': 'Удалить',
+        'delete.working': 'Удаляю…',
+        'delete.failed': 'Не удалось удалить: {error}',
         'window.title': 'Перенести в новый чат',
         'window.subtitle': 'Отмеченные сообщения станут настоящей историей нового чата. К каждому ответу прилагаются его вызовы инструментов и их вывод.',
         'window.none': 'Сообщения не отмечены',
@@ -64,7 +77,13 @@ window.__ModuleLoader__.load({
         'pick.added': '已选',
         'bar.hint': '在对话中勾选消息',
         'bar.create': '新对话',
+        'bar.delete': '删除',
         'bar.cancel': '取消',
+        'delete.title': '删除 {count} 条消息？',
+        'delete.body': 'DSH 的日志只能追加，因此会重建一个不含所选消息的对话，当前对话移入归档。你可以从归档中恢复它。',
+        'delete.confirm': '删除',
+        'delete.working': '删除中…',
+        'delete.failed': '删除失败：{error}',
         'window.title': '移到新对话',
         'window.subtitle': '勾选的消息会成为新对话的真实历史。每个回复都会带上它的工具调用及输出。',
         'window.none': '尚未选择消息',
@@ -399,14 +418,50 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const confirmDelete = async () => {
+        if (busyRef.current || state.keys.length === 0) return
+        busyRef.current = true
+        setBusy(true)
+        setError('')
+        try {
+          const response = await fetch(new URL(DELETE_ROUTE, document.baseURI), {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: JSON.stringify({ sessionId: state.sessionId, keys: state.keys }),
+          })
+          const data = await response.json().catch(() => null)
+          if (data === null || data.ok !== true) throw new Error(data && data.error ? data.error : `HTTP ${response.status}`)
+          try {
+            await faces.refreshSessions?.()
+          } catch {
+            // The rebuilt session exists regardless; refreshing the list is a convenience.
+          }
+          pickStore.stop()
+          faces.openSession?.(data.sessionId)
+        } catch (failure) {
+          busyRef.current = false
+          setError(failure instanceof Error ? failure.message : String(failure))
+          setBusy(false)
+        }
+      }
+
       if (!state.mode) return null
 
       const count = state.keys.length
+      const deleting = phase === 'delete'
+      const dialogOpen = phase === 'window' || deleting
       const bar = h('div', { className: 'cs-bar', role: 'region', 'aria-label': t('chip.title') },
         h('span', { className: 'cs-bar-count' }, fill(t('chip.count'), { count })),
         count === 0 ? h('span', { className: 'cs-bar-hint' }, t('bar.hint')) : null,
         h('div', { className: 'cs-bar-actions' },
           h('button', { type: 'button', className: 'cs-link', onClick: cancelAll }, t('bar.cancel')),
+          h('button', {
+            type: 'button',
+            className: 'cs-link cs-link-danger',
+            disabled: count === 0,
+            onClick: () => setPhase('delete'),
+          }, t('bar.delete')),
           h('button', {
             type: 'button',
             className: 'cs-button cs-primary',
@@ -416,8 +471,9 @@ window.__ModuleLoader__.load({
         ),
       )
 
-      if (phase !== 'window') return h(React.Fragment, null, h('style', null, STYLE_TEXT), bar)
+      if (!dialogOpen) return h(React.Fragment, null, h('style', null, STYLE_TEXT), bar)
 
+      const dialogTitle = deleting ? fill(t('delete.title'), { count }) : t('window.title')
       return h(React.Fragment, null,
         h('style', null, STYLE_TEXT),
         h('div', {
@@ -429,14 +485,14 @@ window.__ModuleLoader__.load({
           className: 'cs-panel',
           role: 'dialog',
           'aria-modal': 'true',
-          'aria-label': t('window.title'),
+          'aria-label': dialogTitle,
           tabIndex: -1,
           ref: panelRef,
         },
         h('div', { className: 'cs-header' },
           h('div', null,
-            h('div', { className: 'cs-title' }, t('window.title')),
-            h('div', { className: 'cs-subtitle' }, t('window.subtitle')),
+            h('div', { className: 'cs-title' }, dialogTitle),
+            h('div', { className: 'cs-subtitle' }, deleting ? t('delete.body') : t('window.subtitle')),
           ),
           h('button', {
             type: 'button', className: 'cs-close', 'aria-label': t('bar.cancel'),
@@ -448,30 +504,39 @@ window.__ModuleLoader__.load({
           count === 0 ? h('div', { className: 'cs-state' }, t('window.none')) : null,
         ),
         h('div', { className: 'cs-footer' },
-          h('div', { className: 'cs-options' },
-            h('label', { className: 'cs-field' },
-              h('span', { className: 'cs-label' }, t('window.titleLabel')),
-              h('input', {
-                type: 'text', className: 'cs-input', value: title, maxLength: 120,
-                placeholder: t('window.titlePlaceholder'),
-                onChange: event => setTitle(event.target.value),
-              }),
+          deleting
+            ? null
+            : h('div', { className: 'cs-options' },
+              h('label', { className: 'cs-field' },
+                h('span', { className: 'cs-label' }, t('window.titleLabel')),
+                h('input', {
+                  type: 'text', className: 'cs-input', value: title, maxLength: 120,
+                  placeholder: t('window.titlePlaceholder'),
+                  onChange: event => setTitle(event.target.value),
+                }),
+              ),
+              h('label', { className: 'cs-toggle' },
+                h('input', { type: 'checkbox', checked: includeTools, onChange: event => setIncludeTools(event.target.checked) }),
+                h('span', null, t('window.includeTools')),
+                h('span', { className: 'cs-hint' }, t('window.includeToolsHint')),
+              ),
             ),
-            h('label', { className: 'cs-toggle' },
-              h('input', { type: 'checkbox', checked: includeTools, onChange: event => setIncludeTools(event.target.checked) }),
-              h('span', null, t('window.includeTools')),
-              h('span', { className: 'cs-hint' }, t('window.includeToolsHint')),
-            ),
-            error !== '' ? h('div', { className: 'cs-error', role: 'alert' }, fill(t('window.failed'), { error })) : null,
-          ),
+          error !== '' ? h('div', { className: 'cs-error', role: 'alert' }, fill(deleting ? t('delete.failed') : t('window.failed'), { error })) : null,
           h('div', { className: 'cs-actions' },
             h('button', { type: 'button', className: 'cs-button', disabled: busy, onClick: back }, t('window.back')),
-            h('button', {
-              type: 'button',
-              className: 'cs-button cs-primary',
-              disabled: busy || count === 0,
-              onClick: () => void create(),
-            }, busy ? t('window.creating') : t('window.create')),
+            deleting
+              ? h('button', {
+                type: 'button',
+                className: 'cs-button cs-danger',
+                disabled: busy || count === 0,
+                onClick: () => void confirmDelete(),
+              }, busy ? t('delete.working') : t('delete.confirm'))
+              : h('button', {
+                type: 'button',
+                className: 'cs-button cs-primary',
+                disabled: busy || count === 0,
+                onClick: () => void create(),
+              }, busy ? t('window.creating') : t('window.create')),
           ),
         ),
         ),
@@ -573,6 +638,13 @@ window.__ModuleLoader__.load({
         color: var(--dsw-alias-bg-base); font-weight: 600;
       }
       .cs-primary:hover:not(:disabled) { filter: brightness(1.05); }
+      .cs-danger {
+        border-color: var(--dsw-alias-state-error-primary); background: var(--dsw-alias-state-error-primary);
+        color: var(--dsw-alias-bg-base); font-weight: 600;
+      }
+      .cs-danger:hover:not(:disabled) { filter: brightness(1.05); }
+      .cs-link-danger { color: var(--dsw-alias-state-error-primary); }
+      .cs-link:disabled { opacity: 0.55; cursor: default; }
       .cs-link {
         border: 0; background: transparent; padding: 0; margin: 0; font-size: 11px; cursor: pointer;
         color: var(--dsw-alias-brand-primary); text-decoration: underline; text-underline-offset: 2px;
