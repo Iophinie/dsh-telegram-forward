@@ -161,6 +161,36 @@ window.__ModuleLoader__.load({
       }
     })()
 
+    /**
+     * Geometry of the selectable rows currently on screen. The chat flow renders
+     * one row per node and marks it with `data-chat-anchor-key`; a session-scoped
+     * component (the header chip) measures those rows and publishes client-space
+     * rectangles here, and the frame-wide overlay draws the Telegram-style tint
+     * and circles. Keeping geometry out of `pickStore` means scrolling does not
+     * re-render the bar or the header control.
+     */
+    const geoStore = (() => {
+      let snapshot = Object.freeze({ targets: Object.freeze([]) })
+      const listeners = new Set()
+      const emit = () => { for (const listener of [...listeners]) listener() }
+      return {
+        get: () => snapshot,
+        subscribe(listener) {
+          listeners.add(listener)
+          return () => { listeners.delete(listener) }
+        },
+        publish(targets) {
+          snapshot = Object.freeze({ targets: Object.freeze(targets) })
+          emit()
+        },
+        clear() {
+          if (snapshot.targets.length === 0) return
+          snapshot = Object.freeze({ targets: Object.freeze([]) })
+          emit()
+        },
+      }
+    })()
+
     /** The scissors glyph. */
     function ScissorsIcon() {
       return h('svg', {
@@ -252,6 +282,60 @@ window.__ModuleLoader__.load({
         return () => window.removeEventListener('contextmenu', onContextMenu, true)
       }, [sessionId])
 
+      // While selection mode is on, measure every rendered message row so the
+      // overlay can tint the selected ones and place their circles. Scroll,
+      // resize and chat mutations recompute on the next animation frame.
+      useEffect(() => {
+        const active = state.mode && state.sessionId === sessionId
+        if (!active) {
+          geoStore.clear()
+          return undefined
+        }
+        const container = document.querySelector('[data-conversation-scroll]')
+        if (container === null) return undefined
+        let frame
+        const compute = () => {
+          frame = undefined
+          const chat = chatRef.current
+          const bounds = container.getBoundingClientRect()
+          const top = Math.max(bounds.top, 0)
+          const bottom = Math.min(bounds.bottom, window.innerHeight)
+          const targets = []
+          for (const row of container.querySelectorAll('[data-chat-anchor-key]')) {
+            if (!(row instanceof HTMLElement)) continue
+            const key = messageKeyOfRow(row, chat)
+            if (key === null) continue
+            const rect = row.getBoundingClientRect()
+            const rowTop = Math.max(rect.top, top)
+            const rowBottom = Math.min(rect.bottom, bottom)
+            if (rowBottom - rowTop < 10 || rect.width < 40) continue
+            targets.push({
+              key,
+              top: rowTop,
+              left: rect.left,
+              width: rect.width,
+              height: rowBottom - rowTop,
+            })
+          }
+          geoStore.publish(targets)
+        }
+        const schedule = () => {
+          if (frame === undefined) frame = window.requestAnimationFrame(compute)
+        }
+        schedule()
+        document.addEventListener('scroll', schedule, true)
+        window.addEventListener('resize', schedule)
+        const mutations = new MutationObserver(schedule)
+        mutations.observe(container, { childList: true, subtree: true })
+        return () => {
+          document.removeEventListener('scroll', schedule, true)
+          window.removeEventListener('resize', schedule)
+          mutations.disconnect()
+          if (frame !== undefined) window.cancelAnimationFrame(frame)
+          geoStore.clear()
+        }
+      }, [state.mode, state.sessionId, sessionId, chat])
+
       if (typeof sessionId !== 'string' || sessionId === '') return null
       const active = state.mode && state.sessionId === sessionId
       return h(React.Fragment, null,
@@ -277,7 +361,11 @@ window.__ModuleLoader__.load({
       const t = facesOf(props).t
       const key = props.matched && typeof props.matched.key === 'string' ? props.matched.key : null
       const state = useSyncExternalStore(pickStore.subscribe, pickStore.get)
+      const geo = useSyncExternalStore(geoStore.subscribe, geoStore.get)
       if (key === null || !state.mode) return null
+      // The overlay draws circles for measured rows; pills are the fallback when
+      // the flow could not be measured.
+      if (geo.targets.length > 0) return null
       const on = state.keys.includes(key)
       return h('div', { className: 'cs-pick-row' },
         h('button', {
@@ -296,7 +384,9 @@ window.__ModuleLoader__.load({
       const t = facesOf(props).t
       const messageId = props.messageId
       const state = useSyncExternalStore(pickStore.subscribe, pickStore.get)
+      const geo = useSyncExternalStore(geoStore.subscribe, geoStore.get)
       if (typeof messageId !== 'string' || messageId === '' || !state.mode) return null
+      if (geo.targets.length > 0) return null
       const key = `a:${messageId}`
       const on = state.keys.includes(key)
       return h('button', {
@@ -544,6 +634,43 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /**
+     * Frame-wide layer drawing the Telegram-style selection: a light tint over
+     * every selected row and a circle at the right edge of each rendered row.
+     * The layer itself is click-through; only the circles take pointer events.
+     */
+    function SelectionOverlay(props) {
+      const t = facesOf(props).t
+      const pick = useSyncExternalStore(pickStore.subscribe, pickStore.get)
+      const geo = useSyncExternalStore(geoStore.subscribe, geoStore.get)
+      if (!pick.mode || geo.targets.length === 0) return null
+      const selected = new Set(pick.keys)
+      return h('div', { className: 'cs-layer' },
+        h('style', null, STYLE_TEXT),
+        geo.targets.map(target => {
+          const on = selected.has(target.key)
+          return h('div', {
+            key: target.key,
+            className: 'cs-target' + (on ? ' cs-target-on' : ''),
+            style: {
+              top: `${target.top}px`,
+              left: `${target.left}px`,
+              width: `${target.width}px`,
+              height: `${target.height}px`,
+            },
+          },
+          h('button', {
+            type: 'button',
+            className: 'cs-circle' + (on ? ' cs-circle-on' : ''),
+            'aria-pressed': on ? 'true' : 'false',
+            'aria-label': on ? t('pick.added') : t('pick.add'),
+            onClick: () => pickStore.toggle(target.key),
+          }, on ? '✓' : ''),
+          )
+        }),
+      )
+    }
+
     /** Styles for the selection controls; every color is a theme token. */
     const STYLE_TEXT = `
       .cs-chip {
@@ -572,11 +699,33 @@ window.__ModuleLoader__.load({
         border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-brand-primary);
         background: var(--dsw-alias-bg-layer-2);
       }
-      .cs-pick-inline { height: 22px; }
-      .cs-pick-box {
+      .cs-pick-inline { height: 22px; }      .cs-pick-box {
         display: inline-flex; align-items: center; justify-content: center;
         width: 13px; height: 13px; border: 1px solid currentColor; border-radius: 3px;
         font-size: 10px; line-height: 1;
+      }
+      .cs-layer { position: fixed; inset: 0; z-index: 2147481500; pointer-events: none; }
+      .cs-target {
+        position: fixed; border-radius: 10px; pointer-events: none;
+        transition: background-color 120ms ease, box-shadow 120ms ease;
+      }
+      .cs-target-on {
+        background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent);
+        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dsw-alias-brand-primary) 26%, transparent);
+      }
+      .cs-circle {
+        position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+        display: inline-flex; align-items: center; justify-content: center;
+        width: 22px; height: 22px; border-radius: 999px; padding: 0; cursor: pointer;
+        border: 2px solid var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-base);
+        color: var(--dsw-alias-bg-base); font-size: 12px; line-height: 1; pointer-events: auto;
+        opacity: 0.65;
+      }
+      .cs-circle:hover { opacity: 1; border-color: var(--dsw-alias-brand-primary); }
+      .cs-circle:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; }
+      .cs-circle-on {
+        border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-brand-primary);
+        opacity: 1;
       }
       .cs-bar {
         position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 2147482000;
@@ -703,6 +852,15 @@ window.__ModuleLoader__.load({
         locale: NS,
         inject,
       }, PickBar))
+
+      // The tint and circles over the selected rows.
+      ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+        name: 'shell.overlay',
+        id: 'dsh-telegram-forward-picks',
+        order: 95,
+        locale: NS,
+        inject,
+      }, SelectionOverlay))
     }
 
     return {
