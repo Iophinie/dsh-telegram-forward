@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Telegram-style message forwarding",
+    "description": "Tick messages in a chat and move them into a new chat, like forwarding in Telegram. The header button «Select» turns on selection; alternatively right-click any message. Ticked messages become the real history of the new chat, with every reply keeping its tool calls and their output, and the new chat opens immediately. The source chat is untouched and nothing leaves the machine. Assistant steps without visible text are not offered; a selection that starts with a reply gets one short framing line."
+  }
+}

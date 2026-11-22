@@ -1,0 +1,3 @@
+- insert:
+    - id: telegram-forward
+      name: 'dsh-telegram-forward'

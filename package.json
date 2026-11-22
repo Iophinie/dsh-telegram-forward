@@ -1,0 +1,50 @@
+{
+  "name": "dsh-telegram-forward",
+  "version": "0.1.0",
+  "description": "Telegram-style message forwarding for DeepSeek Harness: tick messages in a chat and move them into a new chat whose history is a real copy of them.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Iophinie",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "chat",
+    "forward",
+    "session"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Iophinie/dsh-telegram-forward.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Iophinie/dsh-telegram-forward/issues"
+  },
+  "homepage": "https://github.com/Iophinie/dsh-telegram-forward#readme",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "slice.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-conversation"]
+    }
+  }
+}
