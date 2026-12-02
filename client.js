@@ -261,6 +261,10 @@ window.__ModuleLoader__.load({
         if (typeof sessionId !== 'string' || sessionId === '') return undefined
         const onContextMenu = event => {
           if (!(event.target instanceof Element)) return
+          // Links, buttons, fields and anything with its own context menu keep
+          // their own right-click behaviour; selection goes through the circle
+          // or the header control there.
+          if (event.target.closest('a[href], button, input, textarea, select, [contenteditable="true"], [role="button"], [role="link"], [data-context-menu-trigger]') !== null) return
           const row = event.target.closest('[data-chat-anchor-key]')
           if (row === null) return
           const pill = row.querySelector('.cs-pick')

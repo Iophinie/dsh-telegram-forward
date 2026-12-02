@@ -15,7 +15,9 @@ selected messages and archives the current chat, which can be restored later.
 
 1. Open the chat you want to take messages from.
 2. Click **Select** in the chat header, or **right-click any message**. Right-click turns selection on
-   and ticks that message; a second right-click clears it.
+   and ticks that message; a second right-click clears it. Right-clicking a link, a file chip or any
+   button is never hijacked: those keep their own context menu, and you select such a message with the
+   circle or the header control.
 3. Every rendered message gets a **circle at its right edge**, and selected messages get a **light
    tint** — the same feedback as multi-select in Telegram. The header counter follows.
    (If the chat flow cannot be measured, the plugin falls back to per-message pills above your own
@@ -117,7 +119,8 @@ Architecture:
 Плагин для DeepSeek Harness: **отметьте сообщения в чате и перенесите их в новый чат** (или удалите).
 Кнопка «Выбрать» в шапке чата или правый клик по сообщению включает режим выделения; у каждого
 сообщения справа появляется кружок, выбранные подсвечиваются лёгкой заливкой — как в мультивыборе
-Telegram. Внизу панель с тремя действиями:
+Telegram. Правый клик по ссылке, файлу или кнопке не перехватывается: у них остаётся своё меню, а
+такое сообщение выделяется кружком или кнопкой в шапке. Внизу панель с тремя действиями:
 «Новый чат», «Удалить», «Отмена». «Новый чат» — задаёте название, при желании отключаете копирование
 вызовов инструментов, жмёте «Создать чат»: чат создаётся, список обновляется, чат открывается.
 «Удалить» — подтверждаете, и чат пересобирается без выбранных сообщений, а текущий уходит в архив
